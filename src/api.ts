@@ -45,6 +45,14 @@ export type Snapshot = {
   updatesConfigured: boolean;
 };
 
+/** Which step adding a route is on. The backend sends this, not a sentence, so the UI translates it. */
+export type RouteStep =
+  | { step: "checkingLocalhost"; port: number }
+  | { step: "rewritingHost"; port: number; hostname: string }
+  | { step: "routing"; hostname: string }
+  | { step: "creatingDns"; hostname: string }
+  | { step: "checkingUrl"; hostname: string };
+
 export const api = {
   snapshot: () => invoke<Snapshot>("get_snapshot"),
   logs: () => invoke<string[]>("get_connector_logs"),
@@ -71,7 +79,7 @@ export const onStatus = (cb: (s: ConnectorStatus) => void): Promise<UnlistenFn> 
   listen<ConnectorStatus>("connector-status", (e) => cb(e.payload));
 export const onLog = (cb: (line: string) => void): Promise<UnlistenFn> =>
   listen<string>("connector-log", (e) => cb(e.payload));
-export const onRouteProgress = (cb: (step: string) => void): Promise<UnlistenFn> =>
-  listen<string>("route-progress", (e) => cb(e.payload));
+export const onRouteProgress = (cb: (step: RouteStep) => void): Promise<UnlistenFn> =>
+  listen<RouteStep>("route-progress", (e) => cb(e.payload));
 
 export const errorText = (e: unknown) => (typeof e === "string" ? e : e instanceof Error ? e.message : String(e));

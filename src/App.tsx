@@ -18,21 +18,29 @@ import {
   type CertStatus,
   type ConnectorStatus,
   type Route,
+  type RouteStep,
   type Snapshot,
   type Zone,
 } from "./api";
 import { GuideContent, type GuideSection } from "./Guide";
 import { loadTheme, saveTheme, type ThemeChoice } from "./theme";
+import { Rich } from "./rich";
 import "./App.css";
-import { strings } from "./locales";
+import { LANGUAGE_NAMES, LANGS, useLocale, useStrings } from "./locales";
 
-// Cloudflare's "Create token" form, pre-filled. It silently drops permission keys it doesn't
-// know, and the key for Cloudflare Tunnel isn't documented, so users add that one row by hand
-// (save_token then checks it's there).
+// Cloudflare's "Create token" form, pre-filled: each entry is a permission group key and the
+// action wanted on it. `argotunnel` is the key behind Account → Cloudflare Tunnel, which the
+// docs don't name, and leaving it out made the form open without the one permission the tunnel
+// needs (paste_token then refused the token). Both actions are listed: reading the tunnels is
+// what listing them needs, editing is what creating one needs, and a token made with only one
+// of the two fails on the other. Cloudflare drops keys it doesn't know, and merges rows that
+// name the same key, so a key that changes costs a row rather than the whole form.
 const TOKEN_PERMISSIONS = [
   { key: "dns", type: "edit" },
   { key: "zone", type: "edit" },
   { key: "account_settings", type: "read" },
+  { key: "argotunnel", type: "read" },
+  { key: "argotunnel", type: "edit" },
 ];
 const TOKEN_URL =
   "https://dash.cloudflare.com/profile/api-tokens" +
@@ -44,6 +52,7 @@ type Run = (
 ) => void;
 
 export default function App() {
+  const strings = useStrings();
   const [snap, setSnap] = useState<Snapshot | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -79,6 +88,7 @@ export default function App() {
 // ---------------------------------------------------------------------------
 
 function Setup({ onDone }: { onDone: () => void }) {
+  const strings = useStrings();
   const [token, setToken] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -171,6 +181,7 @@ function Setup({ onDone }: { onDone: () => void }) {
               {strings.setup.permissions.zone.description}
             </li>
           </ul>
+          <p className="muted small">{strings.setup.permissions.note}</p>
         </details>
         <p className="muted small">{strings.setup.tokenStorage}</p>
       </form>
@@ -193,6 +204,7 @@ function Setup({ onDone }: { onDone: () => void }) {
 // ---------------------------------------------------------------------------
 
 function Dashboard({ snap, refresh }: { snap: Snapshot; refresh: () => void }) {
+  const strings = useStrings();
   const { config, connector } = snap;
   const [zones, setZones] = useState<Zone[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -313,7 +325,7 @@ function Dashboard({ snap, refresh }: { snap: Snapshot; refresh: () => void }) {
               disabled={busy}
               onClick={() => run(running ? api.stopTunnel : api.startTunnel)}
             >
-              {running ? "Stop" : "Start"}
+              {running ? strings.common.stop : strings.common.start}
             </button>
           )}
           <button
@@ -322,60 +334,57 @@ function Dashboard({ snap, refresh }: { snap: Snapshot; refresh: () => void }) {
               panel === "domains" ? setPanel("none") : openDomains()
             }
           >
-            Domains
+            {strings.dashboard.domains}
           </button>
           <button
             className="ghost"
             onClick={() => setPanel(panel === "logs" ? "none" : "logs")}
           >
-            Logs
+            {strings.dashboard.logs}
           </button>
           <button
             className="ghost"
             onClick={() => (panel === "guide" ? setPanel("none") : openGuide())}
           >
-            Guide
+            {strings.dashboard.guide}
           </button>
           <button
             className="ghost"
             onClick={() => setPanel(panel === "settings" ? "none" : "settings")}
           >
-            Settings
+            {strings.dashboard.settings}
           </button>
         </div>
       </header>
 
       {config.tunnel && connector.state === "stopped" && (
         <div className="banner banner-warn">
-          <span>
-            The tunnel is stopped
-            {routeCount > 0 &&
-              `, so ${routeCount === 1 ? "your route is" : `your ${routeCount} routes are`} offline`}
-            .
-          </span>
+          <span>{strings.dashboard.tunnelStopped(routeCount)}</span>
           <button
             className="small"
             disabled={busy}
             onClick={() => run(api.startTunnel)}
           >
-            Start
+            {strings.common.start}
           </button>
         </div>
       )}
       {connector.state === "reconnecting" && (
         <div className="banner banner-warn">
           <span>
-            The tunnel dropped ({connector.reason}). TunnelPup retries in{" "}
-            {connector.retry_in_secs}s.
+            {strings.dashboard.tunnelDropped(
+              connector.reason,
+              connector.retry_in_secs,
+            )}
           </span>
           <button className="small ghost" onClick={() => setPanel("logs")}>
-            View logs
+            {strings.dashboard.viewLogs}
           </button>
           <button
             className="small ghost"
             onClick={() => openGuide("troubleshooting")}
           >
-            Help
+            {strings.dashboard.help}
           </button>
         </div>
       )}
@@ -437,7 +446,7 @@ function Dashboard({ snap, refresh }: { snap: Snapshot; refresh: () => void }) {
         />
       )}
       {panel === "guide" && (
-        <Drawer title="Guide" wide onClose={() => setPanel("none")}>
+        <Drawer title={strings.guide.title} wide onClose={() => setPanel("none")}>
           <GuideContent section={guideSection} />
         </Drawer>
       )}
@@ -465,6 +474,7 @@ function GetStarted({
   onStart: () => void;
   onOpenDomains: (mode?: "own" | "free") => void;
 }) {
+  const strings = useStrings();
   const { config, connector } = snap;
   const ready = zones.filter(
     (z) => z.status === "active" && certs[z.name] !== "pending",
@@ -477,42 +487,47 @@ function GetStarted({
 
   const tunnelStep = !config.tunnel
     ? tunnelError
-      ? { text: `Couldn't set it up: ${tunnelError}`, error: true }
-      : { text: "Setting up a tunnel for this computer…" }
+      ? { text: strings.getStarted.setupFailed(tunnelError), error: true }
+      : { text: strings.getStarted.settingUp }
     : connector.state === "connected"
-      ? { text: "Running. No ports are opened on your router." }
+      ? { text: strings.getStarted.running }
       : connector.state === "stopped"
-        ? { text: "The tunnel is stopped." }
-        : { text: "Connecting to Cloudflare…" };
+        ? { text: strings.getStarted.tunnelStopped }
+        : { text: strings.getStarted.connecting };
 
   const domainText =
     ready.length > 0
-      ? `${ready.map((z) => z.name).join(", ")} ${ready.length === 1 ? "is" : "are"} ready.`
+      ? strings.getStarted.domainsReady(
+          ready.map((z) => z.name).join(", "),
+          ready.length,
+        )
       : awaitingCert
-        ? `${awaitingCert.name} is set up. Cloudflare is issuing its HTTPS certificate, which usually takes 15 minutes to a few hours.`
+        ? strings.getStarted.awaitingCert(awaitingCert.name)
         : awaitingNs
-          ? `${awaitingNs.name} is waiting for its nameservers. Finish the steps in Domains.`
-          : "Use a domain you own, or get a free one in a few minutes.";
+          ? strings.getStarted.awaitingNs(awaitingNs.name)
+          : strings.getStarted.noDomain;
 
   return (
     <section className="card">
-      <h2>Get started</h2>
+      <h2>{strings.getStarted.title}</h2>
       <ol className="steps">
         <li className="done">
-          <strong>Connect to Cloudflare</strong>
-          <p className="muted small">Signed in to {config.accountName}.</p>
+          <strong>{strings.getStarted.connect}</strong>
+          <p className="muted small">
+            {strings.getStarted.signedIn(config.accountName ?? "")}
+          </p>
         </li>
         <li className={tunnelLive ? "done" : ""}>
           <div className="row between">
-            <strong>Start this computer's tunnel</strong>
+            <strong>{strings.getStarted.startTunnel}</strong>
             {!config.tunnel && tunnelError && (
               <button className="small" disabled={busy} onClick={onRetryTunnel}>
-                Try again
+                {strings.getStarted.tryAgain}
               </button>
             )}
             {config.tunnel && connector.state === "stopped" && (
               <button className="small" disabled={busy} onClick={onStart}>
-                Start
+                {strings.common.start}
               </button>
             )}
           </div>
@@ -522,11 +537,11 @@ function GetStarted({
         </li>
         <li className={ready.length > 0 ? "done" : ""}>
           <div className="row between">
-            <strong>Add a domain</strong>
+            <strong>{strings.getStarted.addDomain}</strong>
             {ready.length === 0 &&
               (awaitingCert || awaitingNs ? (
                 <button className="small" onClick={() => onOpenDomains()}>
-                  Open Domains
+                  {strings.getStarted.openDomains}
                 </button>
               ) : (
                 <span className="row">
@@ -534,13 +549,13 @@ function GetStarted({
                     className="primary small"
                     onClick={() => onOpenDomains("free")}
                   >
-                    Get a free domain
+                    {strings.getStarted.getFreeDomain}
                   </button>
                   <button
                     className="small"
                     onClick={() => onOpenDomains("own")}
                   >
-                    I have a domain
+                    {strings.getStarted.haveDomain}
                   </button>
                 </span>
               ))}
@@ -548,11 +563,11 @@ function GetStarted({
           <p className="muted small">{domainText}</p>
         </li>
         <li>
-          <strong>Add your first route</strong>
+          <strong>{strings.getStarted.addFirstRoute}</strong>
           <p className="muted small">
             {ready.length > 0 && config.tunnel
-              ? "Use the form below: pick a name, a domain and the port your app runs on."
-              : "Comes after the steps above."}
+              ? strings.getStarted.firstRouteHint
+              : strings.getStarted.firstRouteLater}
           </p>
         </li>
       </ol>
@@ -561,19 +576,20 @@ function GetStarted({
 }
 
 function StatusPill({ status }: { status: ConnectorStatus }) {
+  const strings = useStrings();
   const text =
     status.state === "connected"
-      ? "Live"
+      ? strings.status.live
       : status.state === "starting"
-        ? "Connecting…"
+        ? strings.status.connecting
         : status.state === "reconnecting"
-          ? `Retrying in ${status.retry_in_secs}s`
-          : "Stopped";
+          ? strings.status.retrying(status.retry_in_secs)
+          : strings.status.stopped;
   const title =
     status.state === "reconnecting"
       ? status.reason
       : status.state === "connected"
-        ? `${status.connections} edge connections`
+        ? strings.status.edgeConnections(status.connections)
         : undefined;
   return (
     <span className={`pill ${status.state}`} title={title}>
@@ -595,9 +611,10 @@ function Routes({
   run: Run;
   busy: boolean;
 }) {
+  const strings = useStrings();
   return (
     <section className={offline ? "card offline" : "card"}>
-      <h2>Routes</h2>
+      <h2>{strings.routes.title}</h2>
       <ul className="routes">
         {routes.map((r) => (
           <li key={r.hostname}>
@@ -623,31 +640,31 @@ function Routes({
               {down.has(r.port) && (
                 <span
                   className="tag bad"
-                  title={`Nothing is listening on localhost:${r.port}, so visitors get an error page. Start the app and this clears by itself.`}
+                  title={strings.routes.appNotRunningTitle(r.port)}
                 >
-                  App not running
+                  {strings.routes.appNotRunning}
                 </span>
               )}
               {r.rewriteHost && (
-                <span
-                  className="tag"
-                  title="This app only answers requests addressed to localhost, so TunnelPup has the tunnel send it Host: localhost."
-                >
+                <span className="tag" title={strings.routes.hostLocalhostTitle}>
                   Host: localhost
                 </span>
               )}
             </span>
             <span className="actions">
-              <CopyButton text={`https://${r.hostname}`} label="Copy link" />
+              <CopyButton
+                text={`https://${r.hostname}`}
+                label={strings.common.copyLink}
+              />
               <button
                 className="ghost danger small"
                 disabled={busy}
                 onClick={() =>
-                  confirm(`Remove ${r.hostname}?`) &&
+                  confirm(strings.routes.removeConfirm(r.hostname)) &&
                   run(() => api.removeRoute(r.hostname))
                 }
               >
-                Remove
+                {strings.common.remove}
               </button>
             </span>
           </li>
@@ -666,6 +683,7 @@ function PortEditor({
   disabled: boolean;
   onSave: (p: number) => void;
 }) {
+  const strings = useStrings();
   const [value, setValue] = useState(String(port));
   useEffect(() => setValue(String(port)), [port]);
   const n = Number(value);
@@ -681,7 +699,7 @@ function PortEditor({
       />
       {dirty && (
         <button className="small" disabled={disabled} onClick={() => onSave(n)}>
-          Save
+          {strings.common.save}
         </button>
       )}
     </span>
@@ -703,6 +721,7 @@ function AddRoute({
   busy: boolean;
   onAddDomain: () => void;
 }) {
+  const strings = useStrings();
   // A domain is only usable once Cloudflare has its HTTPS certificate; until then it's listed but disabled.
   const active = zones.filter(
     (z) => z.status === "active" && certs[z.name] !== "pending",
@@ -714,11 +733,27 @@ function AddRoute({
   const [sub, setSub] = useState("");
   const [port, setPort] = useState("");
   const [suggested, setSuggested] = useState<number[]>([]);
-  const [step, setStep] = useState<string | null>(null);
+  const [step, setStep] = useState<RouteStep | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [added, setAdded] = useState<Route | null>(null);
   const routed = new Set(routes.map((r) => r.port));
   const freePorts = suggested.filter((p) => !routed.has(p));
+
+  // The backend sends which step it's on, not a sentence, so this reads in any language.
+  const stepText = (s: RouteStep) => {
+    switch (s.step) {
+      case "checkingLocalhost":
+        return strings.addRoute.progress.checkingLocalhost(s.port);
+      case "rewritingHost":
+        return strings.addRoute.progress.rewritingHost(s.port, s.hostname);
+      case "routing":
+        return strings.addRoute.progress.routing(s.hostname);
+      case "creatingDns":
+        return strings.addRoute.progress.creatingDns(s.hostname);
+      case "checkingUrl":
+        return strings.addRoute.progress.checkingUrl(s.hostname);
+    }
+  };
 
   useEffect(() => {
     if (!zoneId && active[0]) setZoneId(active[0].id);
@@ -752,10 +787,10 @@ function AddRoute({
 
   return (
     <form className="card" onSubmit={submit}>
-      <h2>Add a route</h2>
+      <h2>{strings.addRoute.title}</h2>
       <div className="add-row">
         <input
-          placeholder="app"
+          placeholder={strings.addRoute.namePlaceholder}
           value={sub}
           onChange={(e) => setSub(e.target.value)}
           spellCheck={false}
@@ -772,7 +807,9 @@ function AddRoute({
           {/* Without a placeholder, "Add a domain" would be pre-selected and choosing it would do nothing. */}
           {!active.length && (
             <option value="" disabled>
-              {awaitingCert.length ? "No domains ready yet" : "No domains yet"}
+              {awaitingCert.length
+                ? strings.addRoute.noDomainsReady
+                : strings.addRoute.noDomains}
             </option>
           )}
           {active.map((z) => (
@@ -782,24 +819,24 @@ function AddRoute({
           ))}
           {awaitingCert.map((z) => (
             <option key={z.id} value={z.id} disabled>
-              {z.name}: HTTPS certificate pending
+              {strings.addRoute.certPendingOption(z.name)}
             </option>
           ))}
-          <option value="__add">+ Add a domain…</option>
+          <option value="__add">{strings.addRoute.addDomainOption}</option>
         </select>
         <span className="arrow">→ localhost:</span>
         <input
           className="narrow"
-          placeholder="3000"
+          placeholder={strings.addRoute.portPlaceholder}
           value={port}
           inputMode="numeric"
           onChange={(e) => setPort(e.target.value.replace(/\D/g, ""))}
         />
         <button className="primary" disabled={busy || !valid}>
-          {step ? "Adding…" : "Add"}
+          {step ? strings.common.adding : strings.common.add}
         </button>
       </div>
-      {step && <p className="muted small step">{step}</p>}
+      {step && <p className="muted small step">{stepText(step)}</p>}
       {error && <p className="error small step">{error}</p>}
       {added && (
         <div className="notice">
@@ -814,13 +851,16 @@ function AddRoute({
             >
               https://{added.hostname}
             </a>{" "}
-            is live.
+            {strings.addRoute.isLive}
           </span>
-          <CopyButton text={`https://${added.hostname}`} label="Copy link" />
+          <CopyButton
+            text={`https://${added.hostname}`}
+            label={strings.common.copyLink}
+          />
           <button
             type="button"
             className="ghost small"
-            aria-label="Dismiss"
+            aria-label={strings.common.dismiss}
             onClick={() => setAdded(null)}
           >
             ✕
@@ -829,7 +869,7 @@ function AddRoute({
       )}
       {freePorts.length > 0 && (
         <div className="chips">
-          <span className="muted small">Listening now:</span>
+          <span className="muted small">{strings.addRoute.listeningNow}</span>
           {freePorts.map((p) => (
             <button
               type="button"
@@ -842,10 +882,7 @@ function AddRoute({
           ))}
         </div>
       )}
-      <p className="warn small">
-        Anything you map is public on the internet. Protect admin panels and dev
-        servers.
-      </p>
+      <p className="warn small">{strings.addRoute.warning}</p>
     </form>
   );
 }
@@ -872,6 +909,7 @@ function Drawer({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
+  const strings = useStrings();
   return (
     <div className="drawer-backdrop" onClick={onClose}>
       <aside
@@ -881,7 +919,7 @@ function Drawer({
         <header className="row between">
           <h2>{title}</h2>
           <button className="ghost" onClick={onClose}>
-            Close
+            {strings.common.close}
           </button>
         </header>
         {children}
@@ -990,6 +1028,7 @@ const clock = (iso: string) =>
   });
 
 function Logs({ onClose }: { onClose: () => void }) {
+  const strings = useStrings();
   const [lines, setLines] = useState<string[]>([]);
   const [query, setQuery] = useState("");
   const [minRank, setMinRank] = useState(0);
@@ -1015,9 +1054,9 @@ function Logs({ onClose }: { onClose: () => void }) {
   const atLeast = (rank: number) =>
     entries.filter((e) => LOG_RANK[e.level] >= rank).length;
   const filters = [
-    ["All", 0],
-    ["Warnings", 2],
-    ["Errors", 3],
+    [strings.logs.all, 0],
+    [strings.logs.warnings, 2],
+    [strings.logs.errors, 3],
   ] as const;
 
   // Stay on the newest line unless the user has scrolled up to read.
@@ -1033,24 +1072,24 @@ function Logs({ onClose }: { onClose: () => void }) {
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(shown.map((e) => e.raw).join("\n"));
-      setCopyNote("Copied");
+      setCopyNote(strings.common.copied);
     } catch {
-      setCopyNote("Couldn't copy");
+      setCopyNote(strings.common.copyFailed);
     }
     setTimeout(() => setCopyNote(null), 1500);
   };
 
   return (
-    <Drawer title="Connector logs" onClose={onClose} wide>
+    <Drawer title={strings.logs.title} onClose={onClose} wide>
       <div className="log-tools">
         <input
           type="search"
-          placeholder="Filter lines…"
+          placeholder={strings.logs.filterPlaceholder}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           spellCheck={false}
         />
-        <div className="seg" role="group" aria-label="Show">
+        <div className="seg" role="group" aria-label={strings.logs.show}>
           {filters.map(([label, rank]) => (
             <button
               key={label}
@@ -1062,7 +1101,7 @@ function Logs({ onClose }: { onClose: () => void }) {
           ))}
         </div>
         <button onClick={copy} disabled={!shown.length}>
-          {copyNote ?? "Copy"}
+          {copyNote ?? strings.common.copy}
         </button>
       </div>
       <div className="log-box">
@@ -1071,29 +1110,26 @@ function Logs({ onClose }: { onClose: () => void }) {
             groups.map((g, i) => <LogRow key={i} entry={g} />)
           ) : (
             <p className="log-empty">
-              {lines.length
-                ? "No lines match this filter."
-                : "No output yet. Start the tunnel to see what the connector is doing."}
+              {lines.length ? strings.logs.emptyFiltered : strings.logs.emptyNone}
             </p>
           )}
         </div>
         {!follow && (
           <button className="jump small" onClick={() => setFollow(true)}>
-            ↓ Latest
+            {strings.logs.latest}
           </button>
         )}
       </div>
       <p className="muted small">
-        {shown.length === entries.length
-          ? `${entries.length} lines`
-          : `${shown.length} of ${entries.length} lines`}{" "}
-        · TunnelPup keeps the last 300
+        {strings.logs.counter(shown.length, entries.length)}{" "}
+        {strings.logs.keepsLast(300)}
       </p>
     </Drawer>
   );
 }
 
 function LogRow({ entry: e }: { entry: LogGroup }) {
+  const strings = useStrings();
   return (
     <div className={`log-row lvl-${e.level}`}>
       <time dateTime={e.time ?? undefined} title={e.time ?? undefined}>
@@ -1115,7 +1151,7 @@ function LogRow({ entry: e }: { entry: LogGroup }) {
         {e.count > 1 && (
           <>
             {" "}
-            <span className="repeat" title={`Repeated ${e.count} times`}>
+            <span className="repeat" title={strings.logs.repeated(e.count)}>
               ×{e.count}
             </span>
           </>
@@ -1130,14 +1166,6 @@ const FREE_SUFFIXES = ["dpdns.org", "us.kg", "qzz.io", "xx.kg"];
 const DIGITALPLAT_URL = "https://dash.domain.digitalplat.org/";
 const isFreeDomain = (name: string) =>
   FREE_SUFFIXES.some((s) => name.endsWith(`.${s}`));
-
-const ZONE_STATUS: Record<string, string> = {
-  active: "Active",
-  pending: "Waiting for nameservers",
-  initializing: "Waiting for nameservers",
-  moved: "Nameservers moved away",
-  deactivated: "Deactivated",
-};
 
 /** The connected account's domains, plus adding a new one and walking it through activation. */
 function Domains({
@@ -1159,6 +1187,11 @@ function Domains({
   onChanged: () => void;
   onCheckCert: (name: string) => Promise<void>;
 }) {
+  const strings = useStrings();
+  // Cloudflare's own status words, for the ones it can report.
+  const zoneStatus = (status: string) =>
+    (strings.domains.status as Record<string, string | undefined>)[status] ??
+    status;
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -1208,42 +1241,43 @@ function Domains({
   };
 
   return (
-    <Drawer title="Domains" onClose={onClose}>
-      <div className="seg tabs" role="group" aria-label="Add a domain">
+    <Drawer title={strings.domains.title} onClose={onClose}>
+      <div className="seg tabs" role="group" aria-label={strings.domains.addLabel}>
         <button
           className={mode === "own" ? "on" : ""}
           onClick={() => setMode("own")}
         >
-          I have a domain
+          {strings.domains.tabOwn}
         </button>
         <button
           className={mode === "free" ? "on" : ""}
           onClick={() => setMode("free")}
         >
-          Get a free domain
+          {strings.domains.tabFree}
         </button>
       </div>
 
       {mode === "own" ? (
         <form className="stack" onSubmit={add}>
           <div className="field">
-            <span>Add a domain you own</span>
+            <span>{strings.domains.addOwn}</span>
             <div className="add-domain">
               <input
                 autoFocus
-                placeholder="example.com"
+                placeholder={strings.domains.placeholder}
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 spellCheck={false}
               />
               <button className="primary" disabled={busy || !name.trim()}>
-                {busy ? "Adding…" : "Add domain"}
+                {busy ? strings.common.adding : strings.domains.addDomain}
               </button>
             </div>
           </div>
           <p className="muted small">
-            It's added to {accountName ?? "your Cloudflare account"}. Cloudflare
-            then gives you two nameservers to set where you bought the domain.
+            {accountName
+              ? strings.domains.addedToAccount(accountName)
+              : strings.domains.addedToYourAccount}
           </p>
           {error && <p className="error">{error}</p>}
         </form>
@@ -1261,7 +1295,7 @@ function Domains({
       )}
 
       {zones.length === 0 ? (
-        <p className="muted">No domains in this account yet.</p>
+        <p className="muted">{strings.domains.empty}</p>
       ) : (
         <ul className="domains">
           {zones.map((z) => {
@@ -1275,16 +1309,14 @@ function Domains({
                     className={`badge ${z.status === "active" && !certPending ? "on" : "off"}`}
                   >
                     {certPending
-                      ? "Waiting for HTTPS certificate"
-                      : (ZONE_STATUS[z.status] ?? z.status)}
+                      ? strings.domains.certPending
+                      : zoneStatus(z.status)}
                   </span>
                 </div>
                 {certPending && (
                   <div className="ns-steps">
                     <p>
-                      The nameservers are set. Cloudflare is now issuing the
-                      free HTTPS certificate for <strong>{z.name}</strong> and
-                      its subdomains. Routes on it can't load until then.
+                      <Rich text={strings.domains.certBody(z.name)} />
                     </p>
                     <div className="row">
                       <button
@@ -1292,57 +1324,36 @@ function Domains({
                         disabled={checking === z.id}
                         onClick={() => checkCertNow(z)}
                       >
-                        {checking === z.id ? "Checking…" : "Check now"}
+                        {checking === z.id
+                          ? strings.common.checking
+                          : strings.common.checkNow}
                       </button>
                       <span className="muted small">
-                        Usually 15 minutes to a few hours. TunnelPup checks
-                        every 30 seconds.
+                        {strings.domains.certTiming}
                       </span>
                     </div>
                   </div>
                 )}
                 {z.status !== "active" && (
                   <div className="ns-steps">
-                    {isFreeDomain(z.name) ? (
-                      <p>
-                        In the{" "}
-                        <a
-                          href="#"
-                          onClick={(e) => (
-                            e.preventDefault(),
-                            openUrl(DIGITALPLAT_URL)
-                          )}
-                        >
-                          DigitalPlat dashboard
-                        </a>{" "}
-                        → Domain List → <strong>{z.name}</strong>, set these
-                        nameservers:
-                      </p>
-                    ) : (
-                      <p>
-                        At your domain registrar, replace the nameservers for{" "}
-                        <strong>{z.name}</strong> with:
-                      </p>
-                    )}
+                    <p>
+                      <Rich
+                        text={
+                          isFreeDomain(z.name)
+                            ? strings.domains.freeIntro(z.name)
+                            : strings.domains.ownIntro(z.name)
+                        }
+                      />
+                    </p>
                     <NameServers zone={z} />
                     {/* A new free domain has no records to lose; a domain someone already uses might. */}
                     {!isFreeDomain(z.name) && (
                       <p className="warn small">
-                        Before you switch, make sure the DNS records your
-                        website and email use are in Cloudflare (
-                        <a
-                          href="#"
-                          onClick={(e) => (
-                            e.preventDefault(),
-                            openUrl(
-                              `https://dash.cloudflare.com/${accountId}/${z.name}/dns/records`,
-                            )
+                        <Rich
+                          text={strings.domains.dnsWarning(
+                            `https://dash.cloudflare.com/${accountId}/${z.name}/dns/records`,
                           )}
-                        >
-                          review DNS records
-                        </a>
-                        ). Anything missing stops working once the nameservers
-                        change.
+                        />
                       </p>
                     )}
                     <div className="row">
@@ -1351,11 +1362,12 @@ function Domains({
                         disabled={checking === z.id}
                         onClick={() => checkNow(z)}
                       >
-                        {checking === z.id ? "Checking…" : "Check now"}
+                        {checking === z.id
+                          ? strings.common.checking
+                          : strings.common.checkNow}
                       </button>
                       <span className="muted small">
-                        TunnelPup re-checks every 30 seconds. Nameserver changes
-                        can take a few hours.
+                        {strings.domains.rechecks}
                       </span>
                     </div>
                   </div>
@@ -1369,13 +1381,8 @@ function Domains({
   );
 }
 
-function CopyButton({
-  text,
-  label = "Copy",
-}: {
-  text: string;
-  label?: string;
-}) {
+function CopyButton({ text, label }: { text: string; label?: string }) {
+  const strings = useStrings();
   const [done, setDone] = useState(false);
   const copy = async () => {
     try {
@@ -1389,7 +1396,7 @@ function CopyButton({
   // type="button" so it never submits a form it sits in.
   return (
     <button type="button" className="ghost small" onClick={copy}>
-      {done ? "Copied" : label}
+      {done ? strings.common.copied : (label ?? strings.common.copy)}
     </button>
   );
 }
@@ -1423,6 +1430,7 @@ function FreeDomain({
   onCheckCert: (name: string) => Promise<void>;
   onUseOwn: (name: string) => void;
 }) {
+  const strings = useStrings();
   const [label, setLabel] = useState("");
   const [suffix, setSuffix] = useState(FREE_SUFFIXES[0]);
   const [hint, setHint] = useState<Availability | "checking" | null>(null);
@@ -1499,42 +1507,37 @@ function FreeDomain({
   };
 
   const hintLine = !label ? null : !valid ? (
-    <p className="hint bad">
-      Use letters, numbers and hyphens, not starting or ending with a hyphen.
-    </p>
+    <p className="hint bad">{strings.freeDomain.invalid}</p>
   ) : inAccount ? (
     <p className="hint ok">
       {ready
-        ? `${name} is ready in your Cloudflare account. Pick it when you add a route.`
-        : `${name} is already in your Cloudflare account. Finish setting it up below.`}
+        ? strings.freeDomain.readyInAccount(name)
+        : strings.freeDomain.alreadyInAccount(name)}
     </p>
   ) : hint === "checking" ? (
-    <p className="hint muted">Checking {name}…</p>
+    <p className="hint muted">{strings.freeDomain.checkingName(name)}</p>
   ) : hint === "available" ? (
-    <p className="hint ok">
-      ● {name} looks available. This is a hint: a name registered without
-      nameservers also looks free.
-    </p>
+    <p className="hint ok">{strings.freeDomain.available(name)}</p>
   ) : hint === "taken" ? (
     <p className="hint bad">
-      ● {name} is already registered. Try another name, or if it's yours,{" "}
+      {strings.freeDomain.takenBefore(name)}
       <a href="#" onClick={(e) => (e.preventDefault(), onUseOwn(name))}>
-        add it as a domain you own
+        {strings.freeDomain.takenLink}
       </a>
-      .
+      {strings.freeDomain.takenAfter}
     </p>
   ) : hint === "unknown" ? (
-    <p className="hint muted">Couldn't check {name}. You can still try.</p>
+    <p className="hint muted">{strings.freeDomain.unknown(name)}</p>
   ) : null;
 
   return (
     <div className="stack free">
       <div className="field">
-        <span>Pick a name</span>
+        <span>{strings.freeDomain.pickName}</span>
         <div className="add-domain">
           <input
             autoFocus
-            placeholder="myapp"
+            placeholder={strings.freeDomain.namePlaceholder}
             value={label}
             onChange={(e) => {
               setLabel(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ""));
@@ -1563,81 +1566,61 @@ function FreeDomain({
         <ol className="steps">
           <li className={opened || inAccount ? "done" : ""}>
             <div className="row between">
-              <strong>Register {name} on DigitalPlat</strong>
+              <strong>{strings.freeDomain.step1(name)}</strong>
               {!inAccount && (
                 <button
                   className={opened ? "small" : "primary small"}
                   onClick={register}
                 >
-                  Copy name &amp; open DigitalPlat ↗
+                  {strings.freeDomain.copyOpen}
                 </button>
               )}
             </div>
             <p className="muted small">
-              {opened === "copied" && `Copied “${label}”. `}Paste the name and
-              choose .{suffix}. You need a free DigitalPlat account. If
-              DigitalPlat asks for nameservers now, do step 2 first and use the
-              two it gives you.
+              {opened === "copied" && strings.freeDomain.copiedName(label)}
+              {strings.freeDomain.step1Body(suffix)}
             </p>
           </li>
           <li className={inAccount ? "done" : ""}>
             <div className="row between">
-              <strong>Add it to Cloudflare</strong>
+              <strong>{strings.freeDomain.step2}</strong>
               {!inAccount && (
                 <button
                   className="primary small"
                   disabled={busy}
                   onClick={addToCloudflare}
                 >
-                  {busy ? "Adding…" : "Add"}
+                  {busy ? strings.common.adding : strings.common.add}
                 </button>
               )}
             </div>
             {zone ? (
               <>
-                <p className="muted small">
-                  Cloudflare assigned these nameservers:
-                </p>
+                <p className="muted small">{strings.freeDomain.assigned}</p>
                 <NameServers zone={zone} />
               </>
             ) : (
-              <p className="muted small">
-                Cloudflare gives you two nameservers to set on DigitalPlat.
-              </p>
+              <p className="muted small">{strings.freeDomain.willAssign}</p>
             )}
           </li>
           <li className={active ? "done" : ""}>
             <div className="row between">
               <strong>
                 {active
-                  ? "Nameservers are set"
-                  : "Set the nameservers on DigitalPlat"}
+                  ? strings.freeDomain.step3Done
+                  : strings.freeDomain.step3}
               </strong>
               {zone && !active && (
                 <button className="small" onClick={checkNow}>
-                  Check now
+                  {strings.common.checkNow}
                 </button>
               )}
             </div>
             <p className="muted small">
               {active ? (
-                `Cloudflare now answers for ${name}.`
+                strings.freeDomain.answersFor(name)
               ) : (
-                <>
-                  In the{" "}
-                  <a
-                    href="#"
-                    onClick={(e) => (
-                      e.preventDefault(),
-                      openUrl(DIGITALPLAT_URL)
-                    )}
-                  >
-                    DigitalPlat dashboard
-                  </a>{" "}
-                  → Domain List → {name}, enter the two nameservers from step 2.
-                  TunnelPup checks every 30 seconds; it usually takes a few
-                  minutes.
-                </>
+                <Rich text={strings.freeDomain.step3Body(name)} />
               )}
             </p>
           </li>
@@ -1645,31 +1628,28 @@ function FreeDomain({
             <div className="row between">
               <strong>
                 {ready
-                  ? `${name} is ready`
-                  : "Cloudflare issues the HTTPS certificate"}
+                  ? strings.freeDomain.step4Done(name)
+                  : strings.freeDomain.step4}
               </strong>
               {active && !ready && (
                 <button className="small" onClick={() => onCheckCert(name)}>
-                  Check now
+                  {strings.common.checkNow}
                 </button>
               )}
             </div>
             <p className="muted small">
               {ready
-                ? "Pick it when you add a route."
+                ? strings.freeDomain.pickWhenRouting
                 : active
-                  ? "Usually 15 minutes to a few hours after the nameservers are set. TunnelPup checks every 30 seconds."
-                  : "Starts once the nameservers are set."}
+                  ? strings.freeDomain.certTiming
+                  : strings.freeDomain.certStarts}
             </p>
           </li>
         </ol>
       )}
 
       {error && <p className="error">{error}</p>}
-      <p className="muted small">
-        DigitalPlat is a nonprofit that gives out free domains. Renew yours
-        there (it's free) before it expires.
-      </p>
+      <p className="muted small">{strings.freeDomain.footer}</p>
     </div>
   );
 }
@@ -1683,6 +1663,8 @@ function Settings({
   onClose: () => void;
   onSignedOut: () => void;
 }) {
+  const strings = useStrings();
+  const { choice, setChoice } = useLocale();
   const [autostart, setAutostart] = useState(false);
   const [updateMsg, setUpdateMsg] = useState<string | null>(null);
   const [showLicense, setShowLicense] = useState(false);
@@ -1721,37 +1703,68 @@ function Settings({
   };
 
   const update = async () => {
-    setUpdateMsg("Checking…");
+    setUpdateMsg(strings.settings.updateChecking);
     try {
       const u = await checkUpdate();
-      if (!u) return setUpdateMsg("You're on the latest version.");
-      setUpdateMsg(`Installing ${u.version}…`);
+      if (!u) return setUpdateMsg(strings.settings.updateLatest);
+      setUpdateMsg(strings.settings.updateInstalling(u.version));
       await u.downloadAndInstall();
       await relaunch();
     } catch (e) {
-      setUpdateMsg(`Update check failed: ${errorText(e)}`);
+      setUpdateMsg(strings.settings.updateFailed(errorText(e)));
     }
   };
 
   return (
-    <Drawer title="Settings" onClose={onClose}>
+    <Drawer title={strings.settings.title} onClose={onClose}>
       <div className="stack">
         <div className="field">
-          <span>Theme</span>
-          <div className="seg tabs" role="group" aria-label="Theme">
+          <span>{strings.settings.language}</span>
+          <div
+            className="seg tabs wrap"
+            role="group"
+            aria-label={strings.settings.language}
+          >
+            <button
+              className={choice === "system" ? "on" : ""}
+              onClick={() => setChoice("system")}
+            >
+              {strings.settings.system}
+            </button>
+            {LANGS.map((lang) => (
+              <button
+                key={lang}
+                className={choice === lang ? "on" : ""}
+                onClick={() => setChoice(lang)}
+              >
+                {LANGUAGE_NAMES[lang]}
+              </button>
+            ))}
+          </div>
+          <p className="muted small">{strings.settings.languageNote}</p>
+        </div>
+        <div className="field">
+          <span>{strings.settings.theme}</span>
+          <div
+            className="seg tabs"
+            role="group"
+            aria-label={strings.settings.theme}
+          >
             {(["system", "light", "dark"] as const).map((t) => (
               <button
                 key={t}
                 className={theme === t ? "on" : ""}
                 onClick={() => chooseTheme(t)}
               >
-                {t === "system" ? "System" : t === "light" ? "Light" : "Dark"}
+                {t === "system"
+                  ? strings.settings.themeSystem
+                  : t === "light"
+                    ? strings.settings.themeLight
+                    : strings.settings.themeDark}
               </button>
             ))}
           </div>
-          <p className="muted small">
-            System follows your computer's light or dark setting.
-          </p>
+          <p className="muted small">{strings.settings.themeNote}</p>
         </div>
         <label className="toggle">
           <input
@@ -1759,19 +1772,19 @@ function Settings({
             checked={autostart}
             onChange={toggleAutostart}
           />{" "}
-          Start TunnelPup when I log in
+          {strings.settings.autostart}
         </label>
         {snap.updatesConfigured && (
           <div className="row">
-            <button onClick={update}>Check for updates</button>
+            <button onClick={update}>{strings.settings.checkUpdates}</button>
             {updateMsg && <span className="muted small">{updateMsg}</span>}
           </div>
         )}
         <p className="muted small">
-          Bundled cloudflared {snap.cloudflaredVersion}
+          {strings.settings.bundled(snap.cloudflaredVersion)}
         </p>
         <button className="ghost" onClick={toggleLicenses}>
-          Open-source licenses
+          {strings.settings.licenses}
         </button>
         {showLicense && (
           <pre className="logs license">
@@ -1779,26 +1792,21 @@ function Settings({
             {cloudflaredLicense}
             {"\n\n"}
             {otherLicenses === null
-              ? "Loading…"
-              : otherLicenses ||
-                "Full notices for TunnelPup's other components are included in release builds."}
+              ? strings.settings.licensesLoading
+              : otherLicenses || strings.settings.licensesMissing}
           </pre>
         )}
         <hr />
         <button
           className="danger"
           onClick={async () => {
-            if (
-              confirm(
-                "Stop the tunnel and remove the saved token from this computer? Nothing is deleted in Cloudflare.",
-              )
-            ) {
+            if (confirm(strings.settings.signOutConfirm)) {
               await api.signOut();
               onSignedOut();
             }
           }}
         >
-          Sign out
+          {strings.settings.signOut}
         </button>
       </div>
     </Drawer>

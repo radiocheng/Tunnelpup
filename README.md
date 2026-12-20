@@ -93,6 +93,7 @@ Add a domain you own and TunnelPup shows the two Cloudflare nameservers to set a
 - **Starts when you log in** if you want it to, and brings your tunnel back up.
 - **Reconnects by itself** if the connection drops.
 - **Light, dark or system theme.**
+- **English, Português (Brasil) or 简体中文**, with more to come: the UI follows your computer's language until you pick one in _Settings → Language_. Every string lives in `src/locales/`, and a partial translation falls back to English.
 - **A built-in guide** that explains how it works and how to fix the common problems.
 
 <p align="center"><img src="docs/screenshots/guide.png" width="680" alt="The in-app guide, open at How TunnelPup works, with a diagram of the path from visitor to app" /></p>
@@ -109,6 +110,15 @@ flowchart LR
 TunnelPup runs Cloudflare's connector ([cloudflared](https://github.com/cloudflare/cloudflared)) on your computer, bundled as `tunnelpup-cloudflared`. The connector keeps an **outgoing** connection open to Cloudflare. When someone opens one of your routes, Cloudflare terminates HTTPS at its edge and sends the request down that connection, and the connector hands it to `http://localhost:<port>`.
 
 Everything else is done through Cloudflare's API with a token you create: one tunnel per computer (named after the computer), its routing rules, and a DNS record for each route.
+
+### What "Checking https://… loads" does
+
+A route is only listed once it works from the outside. When you add one, TunnelPup writes the tunnel's ingress rule and a proxied `CNAME` (`app.your-domain.com` → `<tunnel-id>.cfargotunnel.com`), then checks the result from your computer:
+
+1. It resolves the new name over DNS-over-HTTPS — never the system resolver, which may have cached "not found" for 30 minutes — and tries Cloudflare's and Google's resolvers first, then Tencent's and Alibaba's.
+2. It opens `https://app.your-domain.com/`, pinned to that address, and reads the answer: **530** means the connector is down, **502/504** that nothing answers on the port, and anything else — even a 404 or a login redirect — that the request reached your app.
+
+So the check needs *your* network to reach Cloudflare's edge, independently of the tunnel's own connection. Where HTTPS to Cloudflare is reset or the DoH resolvers are blocked (mainland China), it can't pass without a proxy, and TunnelPup says so instead of blaming Cloudflare. If any step fails, the ingress rule and the DNS record are rolled back, so nothing half-configured is left behind.
 
 ## Download
 
@@ -134,7 +144,7 @@ Get the installer for your system from the **[latest release](https://github.com
 
 <p align="center"><img src="docs/screenshots/setup.png" width="49%" alt="The setup screen: create a token on Cloudflare, then paste it" />&nbsp;<img src="docs/screenshots/get-started.png" width="49%" alt="The Get started checklist: connect to Cloudflare, start the tunnel, add a domain, add your first route" /></p>
 
-1. **Connect Cloudflare.** Click **Create token ↗**: Cloudflare's token form opens with DNS, Zone and Account Settings already filled in. Add one more permission, **Account → Cloudflare Tunnel → Edit**, create the token, and paste it into TunnelPup. TunnelPup then creates this computer's tunnel by itself.
+1. **Connect Cloudflare.** Click **Create token ↗**: Cloudflare's token form opens with every permission already filled in — **DNS: Edit**, **Zone: Edit**, **Account Settings: Read**, **Account → Cloudflare Tunnel: Read** and **Account → Cloudflare Tunnel: Edit** — so choose **Continue to summary** → **Create Token** and paste the token into TunnelPup. TunnelPup then creates this computer's tunnel by itself.
 2. **Add a domain.** Choose **Get a free domain** or **I have a domain** and follow the steps until the domain shows as **Active**.
 3. **Start your app** on your computer, for example on port 3000.
 4. **Add a route:** type a name (`app`), pick the domain, enter the port, click **Add**.
@@ -162,7 +172,8 @@ Free domains have to be renewed on DigitalPlat (for free) before they expire.
 | 502 Bad gateway | Nothing is answering on that port. Start the app; the *App not running* tag clears by itself. |
 | Cloudflare error 1033 or HTTP 530 | The tunnel isn't connected. Check the status at the top, press **Start**, and look in **Logs** for the reason. |
 | A domain stays "Waiting for HTTPS certificate" | Cloudflare issues it after the nameservers are set, usually within 15 minutes to a few hours. |
-| A token or permission error | TunnelPup needs Cloudflare Tunnel: Edit, Account Settings: Read, DNS: Edit and Zone: Edit, for all zones. Edit the token in Cloudflare and paste it again. |
+| Adding a route stops at *Checking https://… loads* and then says it didn't load | The check runs from your computer: it resolves the new name over DNS-over-HTTPS, then opens `https://your-name/` through Cloudflare. A network that blocks either half fails it even when the tunnel is fine (mainland China resets HTTPS to Cloudflare's edge and blocks Cloudflare's and Google's resolvers). Turn on your proxy or VPN — TUN mode, or the Windows system proxy — and add the route again. |
+| A token or permission error | TunnelPup needs Cloudflare Tunnel: Read and Edit, Account Settings: Read, DNS: Edit and Zone: Edit, for all zones. **Create token** pre-fills all of them; for a token made another way, edit it in Cloudflare and paste it again. |
 | "… already points to …" when adding a route | That name already has a DNS record TunnelPup didn't create, such as your website. TunnelPup won't take it over: pick another name, or delete the record in Cloudflare if you no longer need it. |
 
 The in-app **Guide** has the same answers, plus more detail.
@@ -171,7 +182,7 @@ The in-app **Guide** has the same answers, plus more detail.
 
 - **Everything you route is public on the internet.** Don't route admin panels, databases or development tools unless they have their own login. For extra protection, put a route behind [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/policies/access/).
 - **Your API token stays on your computer**, in the system keychain (Windows Credential Manager, macOS Keychain, or the Secret Service on Linux), and is only ever sent to Cloudflare. Signing out removes it.
-- **No analytics or telemetry.** TunnelPup talks to Cloudflare (to manage and serve your routes), to public DNS resolvers from Cloudflare and Google (to check your routes and domains work), and to DigitalPlat's nameservers (only when you check a free domain name). See the [privacy section of the code signing policy](CODE_SIGNING_POLICY.md#privacy-policy).
+- **No analytics or telemetry.** TunnelPup talks to Cloudflare (to manage and serve your routes), to public DNS resolvers — Cloudflare's and Google's first, then Tencent's and Alibaba's if those are blocked — to check your routes and domains work, and to DigitalPlat's nameservers (only when you check a free domain name). Requests follow the proxy set in `HTTPS_PROXY` or, on Windows, in the system settings. See the [privacy section of the code signing policy](CODE_SIGNING_POLICY.md#privacy-policy).
 - **The connector ends with TunnelPup.** On Windows it ends the moment TunnelPup does, even after a crash or a force-close; on macOS and Linux a leftover connector is ended the next time TunnelPup starts. Either way your sites don't quietly stay online without TunnelPup.
 - **Updates are signed.** **Settings → Check for updates** installs only releases signed with TunnelPup's update key.
 - **Found a security problem?** Please report it privately; see [SECURITY.md](SECURITY.md).

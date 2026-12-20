@@ -1,4 +1,7 @@
-export const ptBR = {
+import type { DeepPartial, Strings } from "./types";
+
+// Português (Brasil). Parcial de propósito: o que não está aqui cai no inglês.
+export const ptBR: DeepPartial<Strings> = {
   general: {
     loading: "Carregando…",
   },
@@ -10,10 +13,10 @@ export const ptBR = {
       title: "Crie um token na Cloudflare",
       button: "Criar token ↗",
       descriptionBeforePermission:
-        "O formulário abre com DNS, Zone e Account Settings preenchidos. Adicione mais uma permissão, ",
-      permission: "Account → Cloudflare Tunnel → Edit",
+        "O formulário da Cloudflare abre com as permissões preenchidas:",
+      permission: "Account · Cloudflare Tunnel · Read + Edit",
       descriptionAfterPermission:
-        ", depois selecione Continue to summary → Create Token.",
+        "Clique em _Continue to summary_ → _Create Token_, copie e cole abaixo.",
     },
     pasteToken: {
       title: "Cole aqui",
@@ -23,9 +26,10 @@ export const ptBR = {
     },
     permissions: {
       title: "Por que essas permissões?",
+      note: "Se o formulário abrir sem uma dessas linhas, adicione-a à mão.",
       tunnel: {
-        name: "Account · Cloudflare Tunnel · Edit",
-        description: " — criar e executar o túnel deste computador",
+        name: "Account · Cloudflare Tunnel · Read + Edit",
+        description: " — listar, criar e executar o túnel deste computador",
       },
       account: {
         name: "Account · Account Settings · Read",

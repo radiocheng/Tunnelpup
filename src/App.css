@@ -199,6 +199,9 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1
 
 /* Free domain */
 .tabs { align-self: flex-start; }
+/* Four language buttons may not fit on one line in a narrow drawer. */
+.seg.wrap { flex-wrap: wrap; gap: 6px; overflow: visible; }
+.seg.wrap button { border: 1px solid var(--border); border-radius: 8px; }
 .free, .steps { width: 100%; }
 .hint { margin: 0; font-size: 12px; }
 .hint.ok { color: var(--ok); }
