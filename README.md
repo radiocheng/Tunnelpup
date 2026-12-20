@@ -29,6 +29,7 @@ TunnelPup is an independent open-source project. It is not affiliated with or en
 
 ## Contents
 
+- [This fork](#this-fork)
 - [Why TunnelPup](#why-tunnelpup)
 - [Why not cloudflared or ngrok?](#why-not-cloudflared-or-ngrok)
 - [Features](#features)
@@ -43,6 +44,35 @@ TunnelPup is an independent open-source project. It is not affiliated with or en
 - [Contributing](#contributing)
 - [Code signing policy](#code-signing-policy)
 - [License and credits](#license-and-credits)
+
+## This fork
+
+A personal fork of [mayankjonwal02/Tunnelpup](https://github.com/mayankjonwal02/Tunnelpup): the same app, with the changes below. Windows builds of this fork are attached to [this fork's Releases](https://github.com/radiocheng/Tunnelpup/releases).
+
+**汉化 / localization**
+
+- 全部界面文案集中到 `src/locales/`。`en.ts` 是唯一事实来源，底部 `export type Strings = typeof en` 作为目录类型：`zh-CN.ts` 少一个 key、多一个 key 或参数列表对不上，`npm run build` 直接失败，不会漏翻。
+- 设置里新增语言切换：**跟随系统 / English / Português (Brasil) / 简体中文**。首次启动按系统语言自动选，之后的选择记在 `localStorage`，切换即时生效，不用重启。
+- 文案支持行内轻量标记（`code`、**粗体**、_斜体_、[链接](https://example.com)），由 `src/rich.tsx` 渲染，翻译时不必改动 JSX 结构。
+- 引导页 `Guide.tsx` 改成数据驱动，正文全部来自语言目录。
+- 后端进度也本地化了：`add_route` 不再拼好整句英文再发给前端，而是发结构化的 `RouteStep` 事件（`checkingLocalhost` / `rewritingHost` / `routing` / `creatingDns` / `checkingUrl`），由前端按当前语言组句。
+- `pt-BR` 只保留原有的首屏翻译，其余键回退英文；加第四种语言只需新增一个 `xx.ts` 并在 `LANGS` 里登记。
+
+**Create token 权限预填 / token prefill**
+
+- `Connect your Cloudflare account` 里的 **Create token ↗** 原来只预填 DNS、Zone、Account Settings 三项，缺少账户级 **Cloudflare Tunnel**，建出来的 token 能读 DNS、不能建隧道，一直要等到加域名之后才报错。
+- 现在用 `argotunnel` 这个权限组 key 补上 **Read + Edit**：Read 用于列出本机隧道，Edit 用于创建；两条都要，只给一条会分别卡在不同步骤。
+- `save_token` 与 `ensure_tunnel` 的报错改成"打开 My Profile → API Tokens 编辑现有 token 并补上某条权限，不用新建"。
+
+**"Checking https://… loads" 在受限网络下 / behind a blocked network**
+
+- 这一步是本机向公网域名发起的一次真实请求，所以它走的是本机到 Cloudflare 边缘的路径，和隧道是否 Connected 无关 —— 这就是"隧道显示已连接、校验却全红"的原因。
+- 新增 `src-tauri/src/proxy.rs`：读 Windows 的 `ProxyEnable`/`ProxyServer`/`ProxyOverride`（支持 `http=…;https=…` 写法、丢掉 `<local>`、回环永远直连），应用到 Cloudflare、DoH、校验三个 client，每次请求重新读取，开关系统代理不用重启。此前 `reqwest` 只认 `HTTPS_PROXY`/`HTTP_PROXY`，只勾 Clash"系统代理"时后端依然直连，被 RST。
+- DoH 解析器从两家（`cloudflare-dns.com`、`dns.google`）扩到四家，增加 `doh.pub` 与 `dns.alidns.com`；并把"解析器全都不通"和"记录还没发布"区分开 —— 以前两者报同一句话，看着像 DNS 没生效。
+- 失败原因分成四类（解析器不可达 / 记录未发布 / 边缘被切断 / 证书未签发），各自给出该做什么，而不是一句 "didn't load"。
+
+**上游状态**：只有 token 权限修复提成了上游 PR [mayankjonwal02/Tunnelpup#45](https://github.com/mayankjonwal02/Tunnelpup/pull/45)；汉化与 `Checking` 的改动按个人需要只保留在本 fork。
+
 
 ## Why TunnelPup
 
@@ -123,6 +153,8 @@ So the check needs *your* network to reach Cloudflare's edge, independently of t
 ## Download
 
 Get the installer for your system from the **[latest release](https://github.com/mayankjonwal02/Tunnelpup/releases/latest)**:
+
+> **This fork** only publishes Windows builds, attached to [its own Releases](https://github.com/radiocheng/Tunnelpup/releases) (setup `.exe` and `.msi`, with MD5 and SHA-256 in the release notes). macOS and Linux users should take the upstream installers below.
 
 | System | File |
 | --- | --- |
