@@ -7,6 +7,7 @@ mod error;
 mod freedomain;
 mod guard;
 mod ports;
+mod proxy;
 mod secrets;
 mod tray;
 mod verify;

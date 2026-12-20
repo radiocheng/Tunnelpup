@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
 use crate::error::{AppError, AppResult};
+use crate::proxy;
 
 const API: &str = "https://api.cloudflare.com/client/v4";
 
@@ -102,7 +103,8 @@ pub struct OriginRequest {
 
 impl Cloudflare {
     pub fn new(token: impl Into<String>) -> AppResult<Self> {
-        let http = reqwest::Client::builder()
+        // Through the system proxy too, or a token check would fail on a network that needs one.
+        let http = proxy::apply(reqwest::Client::builder())
             .user_agent(concat!("TunnelPup/", env!("CARGO_PKG_VERSION")))
             .timeout(std::time::Duration::from_secs(30))
             .build()?;

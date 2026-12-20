@@ -3,13 +3,19 @@
 //! local app. Lookups go over DNS-over-HTTPS so they never touch the system
 //! resolver; a "not found" cached by the router would hide the new record for
 //! up to 30 minutes.
+//!
+//! Both halves of that check leave this computer: the lookup goes to a public resolver, and
+//! the request goes to Cloudflare's edge and comes back down the tunnel. A network that
+//! blocks either one (mainland China resets HTTPS to Cloudflare's edge and blocks the big
+//! DoH resolvers) makes the check fail no matter how healthy the tunnel itself is — so the
+//! errors below say which half failed and what to do, instead of blaming Cloudflare.
 
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
-use crate::doh;
+use crate::{doh, proxy};
 
 /// Cloudflare takes a few seconds to publish a new record. A lookup before then would make
 /// the public resolvers cache "not found" for 30 minutes, so the first check waits.
@@ -17,43 +23,65 @@ const FIRST_CHECK_AFTER: Duration = Duration::from_secs(5);
 const GIVE_UP_AFTER: Duration = Duration::from_secs(60);
 const RETRY_EVERY: Duration = Duration::from_secs(3);
 
+/// A failed check, and whether waiting could still change the answer.
+struct Miss {
+    why: String,
+    /// The local network path is the problem, not Cloudflare's propagation: retrying the
+    /// same request from the same network can only fail the same way.
+    blocked: bool,
+}
+
 /// Retry until `https://{hostname}/` answers through the tunnel, or return why it didn't.
 pub async fn wait_until_live(hostname: &str, port: u16) -> Result<(), String> {
     let deadline = Instant::now() + GIVE_UP_AFTER;
     tokio::time::sleep(FIRST_CHECK_AFTER).await;
     loop {
-        let why = match check(hostname, port).await {
+        let miss = match check(hostname, port).await {
             Ok(()) => return Ok(()),
-            Err(why) => why,
+            Err(miss) if miss.blocked => return Err(miss.why),
+            Err(miss) => miss,
         };
         if Instant::now() + RETRY_EVERY > deadline {
-            return Err(why);
+            return Err(miss.why);
         }
         tokio::time::sleep(RETRY_EVERY).await;
     }
 }
 
-async fn check(hostname: &str, port: u16) -> Result<(), String> {
-    let ip = doh::first_ipv4(hostname).await.ok_or("its DNS record isn't visible on public DNS yet")?;
-    let client = reqwest::Client::builder()
+async fn check(hostname: &str, port: u16) -> Result<(), Miss> {
+    let ip = match doh::first_ipv4(hostname).await {
+        Ok(ip) => ip,
+        Err(doh::Failure::NoRecord) => {
+            return Err(Miss { why: "its DNS record isn't visible on public DNS yet".into(), blocked: false });
+        }
+        Err(doh::Failure::Unreachable) => return Err(Miss { why: dns_unreachable(), blocked: true }),
+    };
+    let client = proxy::apply(reqwest::Client::builder())
         .resolve(hostname, SocketAddr::new(ip, 443))
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(10))
         .build()
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| Miss { why: e.to_string(), blocked: false })?;
     let res = client.get(format!("https://{hostname}/")).send().await.map_err(|e| {
+        let cause = root_cause(&e);
         if is_missing_certificate(&e) {
-            "Cloudflare hasn't issued this domain's HTTPS certificate yet, which usually takes 15 minutes to a few \
-             hours after the domain goes active"
-                .to_string()
+            Miss {
+                why:
+                    "Cloudflare hasn't issued this domain's HTTPS certificate yet, which usually takes 15 minutes to a \
+                      few hours after the domain goes active"
+                        .into(),
+                blocked: false,
+            }
+        } else if is_blocked(&e, &cause) {
+            Miss { why: edge_unreachable(&cause), blocked: true }
         } else {
-            format!("the request failed: {}", root_cause(&e))
+            Miss { why: format!("the request failed: {cause}"), blocked: false }
         }
     })?;
     // Any answer from the app counts, even a 404 or a login redirect. These are Cloudflare's own errors.
     match res.status().as_u16() {
-        530 => Err("Cloudflare can't reach the TunnelPup connector".into()),
-        502 | 504 => Err(format!("the tunnel couldn't reach localhost:{port}")),
+        530 => Err(Miss { why: "Cloudflare can't reach the TunnelPup connector".into(), blocked: false }),
+        502 | 504 => Err(Miss { why: format!("the tunnel couldn't reach localhost:{port}"), blocked: false }),
         _ => Ok(()),
     }
 }
@@ -92,9 +120,9 @@ pub async fn certificate(zone: &str) -> CertStatus {
     // Cloudflare picks the certificate by name on any of its addresses, so connect to
     // cloudflare.com's and ask for a made-up name under the zone. That needs no DNS
     // record in the zone, and the zone's certificate covers *.zone.
-    let Some(ip) = doh::first_ipv4("cloudflare.com").await else { return CertStatus::Unknown };
+    let Ok(ip) = doh::first_ipv4("cloudflare.com").await else { return CertStatus::Unknown };
     let host = format!("tunnelpup-cert-check.{zone}");
-    let Ok(client) = reqwest::Client::builder()
+    let Ok(client) = proxy::apply(reqwest::Client::builder())
         .resolve(&host, SocketAddr::new(ip, 443))
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(10))
@@ -114,6 +142,45 @@ pub async fn certificate(zone: &str) -> CertStatus {
 fn is_missing_certificate(e: &reqwest::Error) -> bool {
     let cause = root_cause(e);
     cause.contains("HandshakeFailure") || cause.contains("certificate")
+}
+
+/// The connection never got as far as an answer: blocked, reset or blackholed on the way to
+/// Cloudflare's edge. Distinct from `is_missing_certificate`, which is Cloudflare itself
+/// refusing the name.
+fn is_blocked(e: &reqwest::Error, cause: &str) -> bool {
+    e.is_connect()
+        || e.is_timeout()
+        || ["reset", "aborted", "unreachable", "closed", "eof"]
+            .iter()
+            .any(|word| cause.to_ascii_lowercase().contains(word))
+}
+
+/// No resolver answered, so the name could never be looked up.
+fn dns_unreachable() -> String {
+    format!(
+        "TunnelPup couldn't look the name up: no DNS-over-HTTPS resolver answered (it tries Cloudflare's, \
+         Google's, Tencent's and Alibaba's){}",
+        what_to_do()
+    )
+}
+
+/// The lookup worked, the connection to Cloudflare's edge didn't.
+fn edge_unreachable(cause: &str) -> String {
+    format!(
+        "the connection to Cloudflare's edge was cut ({cause}), so this network can't reach the hostname{}",
+        what_to_do()
+    )
+}
+
+/// The sentence that names the fix. A proxy that is already set gets a different hint,
+/// because then the proxy itself is the thing to look at.
+fn what_to_do() -> &'static str {
+    if proxy::in_use() {
+        " — the proxy TunnelPup is using can't reach it either: check that the proxy is running, and that it \
+         allows this host"
+    } else {
+        "; turn on a proxy or VPN (TUN mode, or the Windows system proxy) and add the route again"
+    }
 }
 
 fn root_cause(e: &dyn std::error::Error) -> String {

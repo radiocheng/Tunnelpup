@@ -355,7 +355,7 @@ pub async fn add_route(
         };
         let _ = client.put_ingress(&account, &tunnel, &ingress_for(&cfg.routes)).await;
         return Err(AppError::Invalid(format!(
-            "https://{hostname} didn't load through Cloudflare ({why}), so the route was not added."
+            "https://{hostname} didn't load through Cloudflare, so the route was not added: {why}."
         )));
     }
 
