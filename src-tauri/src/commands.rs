@@ -15,6 +15,18 @@ use crate::{ports, secrets, verify};
 
 const ROUTE_PROGRESS_EVENT: &str = "route-progress";
 
+/// Which step of adding a route is running. The UI turns this into a sentence,
+/// so the progress line is translated along with the rest of the app.
+#[derive(Clone, Serialize)]
+#[serde(tag = "step", rename_all = "camelCase")]
+pub enum RouteStep {
+    CheckingLocalhost { port: u16 },
+    RewritingHost { port: u16, hostname: String },
+    Routing { hostname: String },
+    CreatingDns { hostname: String },
+    CheckingUrl { hostname: String },
+}
+
 pub struct ConfigState(pub Mutex<AppConfig>);
 
 /// Serialises route edits so two quick clicks can't race on the ingress list.
@@ -133,13 +145,16 @@ pub async fn save_token(app: AppHandle, token: String) -> AppResult<Vec<Account>
             "The token works but can't see any account. Add the 'Account → Account Settings: Read' permission.".into(),
         )
     })?;
-    // The pre-filled token link can't include the Tunnel permission, so check it now rather
-    // than failing later when TunnelPup creates the tunnel.
+    // The pre-filled link asks for the Tunnel permission too, but Cloudflare's form has been
+    // known to drop rows it doesn't recognise, so check it now rather than failing later when
+    // TunnelPup creates the tunnel.
     if let Err(e) = client.find_tunnel(&first.id, &machine_tunnel_name()).await
         && is_permission_error(&e)
     {
         return Err(AppError::Invalid(
-            "The token can't manage Cloudflare Tunnels. Edit it in Cloudflare and add Account → Cloudflare Tunnel → Edit.".into(),
+            "The token can't manage Cloudflare Tunnels. Open it in Cloudflare (My Profile → API Tokens) and add \
+             Account → Cloudflare Tunnel → Read and Edit; you don't need a new token."
+                .into(),
         ));
     }
 
@@ -251,7 +266,19 @@ pub async fn ensure_tunnel(app: AppHandle, state: State<'_, ConfigState>) -> App
             let name = machine_tunnel_name();
             let t = match client.find_tunnel(&account, &name).await? {
                 Some(t) => t,
-                None => client.create_tunnel(&account, &name).await?,
+                // Reading the list needs Cloudflare Tunnel: Read, creating one needs Edit, so a
+                // token with only Read gets this far and stops here.
+                None => client.create_tunnel(&account, &name).await.map_err(|e| {
+                    if is_permission_error(&e) {
+                        AppError::Invalid(
+                            "The token can see Cloudflare Tunnels but not create one. Open it in Cloudflare (My Profile \
+                             → API Tokens) and add Account → Cloudflare Tunnel → Edit; you don't need a new token."
+                                .into(),
+                        )
+                    } else {
+                        e
+                    }
+                })?,
             };
             let info = TunnelInfo { id: t.id, name: t.name };
             update(&app, |c| c.tunnel = Some(info.clone()))?;
@@ -309,7 +336,7 @@ pub async fn add_route(
             "The tunnel isn't connected. Start it and wait for \"Live\", then add the route.".into(),
         ));
     }
-    progress(&app, format!("Checking localhost:{port}…"));
+    progress(&app, RouteStep::CheckingLocalhost { port });
     if !ports::is_listening(port).await {
         return Err(AppError::Invalid(format!(
             "Nothing is running on localhost:{port}. Start your app first, then add the route."
@@ -321,7 +348,10 @@ pub async fn add_route(
     if rewrite_host {
         progress(
             &app,
-            format!("localhost:{port} only answers to localhost, so {hostname} will send it Host: localhost…"),
+            RouteStep::RewritingHost {
+                port,
+                hostname: hostname.clone(),
+            },
         );
     }
     let client = cf()?;
@@ -335,10 +365,10 @@ pub async fn add_route(
         rewrite_host,
     });
 
-    progress(&app, format!("Routing {hostname} through the tunnel…"));
+    progress(&app, RouteStep::Routing { hostname: hostname.clone() });
     client.put_ingress(&account, &tunnel, &ingress_for(&routes)).await?;
 
-    progress(&app, format!("Creating the DNS record for {hostname}…"));
+    progress(&app, RouteStep::CreatingDns { hostname: hostname.clone() });
     let (record, replaced) = match client.upsert_tunnel_cname(&zone_id, &hostname, &tunnel).await {
         Ok(v) => v,
         Err(e) => {
@@ -347,7 +377,7 @@ pub async fn add_route(
         }
     };
 
-    progress(&app, format!("Checking https://{hostname} loads…"));
+    progress(&app, RouteStep::CheckingUrl { hostname: hostname.clone() });
     if let Err(why) = verify::wait_until_live(&hostname, port).await {
         let _ = match &replaced {
             Some(old) => client.restore_dns_record(&zone_id, old).await,
@@ -355,7 +385,7 @@ pub async fn add_route(
         };
         let _ = client.put_ingress(&account, &tunnel, &ingress_for(&cfg.routes)).await;
         return Err(AppError::Invalid(format!(
-            "https://{hostname} didn't load through Cloudflare ({why}), so the route was not added."
+            "https://{hostname} didn't load through Cloudflare, so the route was not added: {why}."
         )));
     }
 
@@ -458,7 +488,7 @@ fn is_unregistered_error(e: &AppError) -> bool {
 }
 
 /// Tell the UI which step of adding a route is running.
-fn progress(app: &AppHandle, step: String) {
+fn progress(app: &AppHandle, step: RouteStep) {
     let _ = app.emit(ROUTE_PROGRESS_EVENT, step);
 }
 

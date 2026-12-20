@@ -51,7 +51,7 @@ pub async fn check(name: &str) -> Availability {
     let packet = query_packet(id, name);
     // Some servers have no IPv4 address, time out or refuse; any one that answers is enough.
     for server in servers {
-        let Some(ip) = doh::first_ipv4(server).await else { continue };
+        let Ok(ip) = doh::first_ipv4(server).await else { continue };
         match ask(SocketAddr::new(ip, 53), &packet, id).await {
             Some(0) => return Availability::Taken,
             Some(3) => return Availability::Available,
