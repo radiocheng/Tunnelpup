@@ -81,7 +81,8 @@ fn reg_string(path: &str, name: &str) -> Option<String> {
     if kind != windows_sys::Win32::System::Registry::REG_SZ {
         return None;
     }
-    let units: Vec<u16> = buf[..len].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    let (pairs, _) = buf[..len].as_chunks::<2>();
+    let units: Vec<u16> = pairs.iter().map(|c| u16::from_le_bytes(*c)).collect();
     let text = String::from_utf16_lossy(&units);
     let text = text.trim_end_matches('\0').trim();
     (!text.is_empty()).then(|| text.to_string())
@@ -149,7 +150,8 @@ fn chosen_server(raw: &str) -> Option<String> {
     if entries.is_empty() {
         return None;
     }
-    let pick = |proto: &str| entries.iter().find(|(p, _)| p.is_some_and(|p| p.eq_ignore_ascii_case(proto))).map(|e| e.1);
+    let pick =
+        |proto: &str| entries.iter().find(|(p, _)| p.is_some_and(|p| p.eq_ignore_ascii_case(proto))).map(|e| e.1);
     pick("http")
         .or_else(|| pick("https"))
         .or_else(|| entries.iter().find(|(p, _)| p.is_none_or(|p| !p.eq_ignore_ascii_case("socks"))).map(|e| e.1))
@@ -165,11 +167,8 @@ fn with_scheme(server: &str) -> String {
 /// WinINET's `ProxyOverride` is `;`-separated, `<local>` means "no dots in the host", and
 /// reqwest wants a comma-separated list. Loopback is always in it, whatever the OS says.
 fn bypass_list(raw: &str) -> String {
-    let mut hosts: Vec<&str> = raw
-        .split(';')
-        .map(str::trim)
-        .filter(|h| !h.is_empty() && !h.eq_ignore_ascii_case("<local>"))
-        .collect();
+    let mut hosts: Vec<&str> =
+        raw.split(';').map(str::trim).filter(|h| !h.is_empty() && !h.eq_ignore_ascii_case("<local>")).collect();
     hosts.extend(DIRECT_ALWAYS.split(','));
     hosts.join(",")
 }

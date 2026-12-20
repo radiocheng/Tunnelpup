@@ -66,9 +66,10 @@ async fn check(hostname: &str, port: u16) -> Result<(), Miss> {
         let cause = root_cause(&e);
         if is_missing_certificate(&e) {
             Miss {
-                why: "Cloudflare hasn't issued this domain's HTTPS certificate yet, which usually takes 15 minutes to a \
+                why:
+                    "Cloudflare hasn't issued this domain's HTTPS certificate yet, which usually takes 15 minutes to a \
                       few hours after the domain goes active"
-                    .into(),
+                        .into(),
                 blocked: false,
             }
         } else if is_blocked(&e, &cause) {
@@ -165,7 +166,10 @@ fn dns_unreachable() -> String {
 
 /// The lookup worked, the connection to Cloudflare's edge didn't.
 fn edge_unreachable(cause: &str) -> String {
-    format!("the connection to Cloudflare's edge was cut ({cause}), so this network can't reach the hostname{}", what_to_do())
+    format!(
+        "the connection to Cloudflare's edge was cut ({cause}), so this network can't reach the hostname{}",
+        what_to_do()
+    )
 }
 
 /// The sentence that names the fix. A proxy that is already set gets a different hint,

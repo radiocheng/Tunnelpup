@@ -346,13 +346,7 @@ pub async fn add_route(
     // now and have cloudflared send them Host: localhost instead of a 403.
     let rewrite_host = verify::rejects_public_host(&hostname, port).await;
     if rewrite_host {
-        progress(
-            &app,
-            RouteStep::RewritingHost {
-                port,
-                hostname: hostname.clone(),
-            },
-        );
+        progress(&app, RouteStep::RewritingHost { port, hostname: hostname.clone() });
     }
     let client = cf()?;
 

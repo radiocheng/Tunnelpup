@@ -14,8 +14,12 @@ use crate::proxy;
 /// rather talk to, but some networks (mainland China) block both outright, which used to
 /// make every lookup here fail. Tencent's and Alibaba's speak the same JSON API and stay
 /// reachable from there, so they come next.
-const DOH: &[&str] =
-    &["https://cloudflare-dns.com/dns-query", "https://dns.google/resolve", "https://doh.pub/dns-query", "https://dns.alidns.com/resolve"];
+const DOH: &[&str] = &[
+    "https://cloudflare-dns.com/dns-query",
+    "https://dns.google/resolve",
+    "https://doh.pub/dns-query",
+    "https://dns.alidns.com/resolve",
+];
 
 #[derive(Clone, Copy)]
 pub enum RecordType {
@@ -69,7 +73,8 @@ pub async fn records(name: &str, kind: RecordType) -> Result<Vec<String>, Failur
         .map_err(|_| Failure::Unreachable)?;
     let mut answered = false;
     for url in DOH {
-        let req = http.get(*url).query(&[("name", name), ("type", kind.name())]).header("accept", "application/dns-json");
+        let req =
+            http.get(*url).query(&[("name", name), ("type", kind.name())]).header("accept", "application/dns-json");
         let Ok(res) = req.send().await else { continue };
         // Whatever came back, one resolver has spoken: a name it doesn't know is a "not yet",
         // not a blocked network.
